@@ -25,12 +25,14 @@
 #include <dialogs/NameDialog.hpp>
 #include <dialogs/OBSBasicAdvAudio.hpp>
 #include <dialogs/OBSBasicSourceSelect.hpp>
+#include <dialogs/OBSLayoutTemplates.hpp>
 #include <utility/item-widget-helpers.hpp>
 
 #include <qt-wrappers.hpp>
 
 #include <QWidgetAction>
 
+#include <algorithm>
 #include <sstream>
 
 using namespace std;
@@ -752,6 +754,8 @@ void OBSBasic::CreateSourcePopupMenu(int idx, bool preview)
 			popup.addMenu(ui->transformMenu);
 		}
 
+		popup.addAction(ui->actionLayoutTemplates);
+
 		popup.addSeparator();
 
 		// Source grouping
@@ -787,6 +791,8 @@ void OBSBasic::CreateSourcePopupMenu(int idx, bool preview)
 			popup.addAction(QTStr("Properties"), this, &OBSBasic::on_actionSourceProperties_triggered);
 		action->setEnabled(obs_source_configurable(source));
 	} else {
+		popup.addAction(ui->actionLayoutTemplates);
+		popup.addSeparator();
 		popup.addAction(ui->actionPasteRef);
 		popup.addAction(ui->actionPasteDup);
 	}
@@ -1320,6 +1326,166 @@ void OBSBasic::on_actionStretchToScreen_triggered()
 	undo_s.add_action(QTStr("Undo.Transform.StretchToScreen")
 				  .arg(obs_source_get_name(obs_scene_get_source(GetCurrentScene()))),
 			  undo_redo, undo_redo, undo_data, redo_data);
+}
+
+namespace {
+struct LayoutEnumData {
+	std::vector<OBSSceneItem> items;
+	bool selectedOnly = false;
+	bool skipLocked = false;
+};
+
+bool CollectLayoutItems(obs_scene_t *, obs_sceneitem_t *item, void *param)
+{
+	LayoutEnumData *data = static_cast<LayoutEnumData *>(param);
+
+	if (!obs_sceneitem_visible(item))
+		return true;
+	if (data->selectedOnly && !obs_sceneitem_selected(item))
+		return true;
+	if (data->skipLocked && obs_sceneitem_locked(item))
+		return true;
+
+	data->items.push_back(OBSSceneItem(item));
+	return true;
+}
+
+/* Scene items enumerate bottom to top; the Sources list shows them top to bottom. */
+std::vector<OBSSceneItem> GetLayoutItems(obs_scene_t *scene, bool selectedOnly, bool skipLocked)
+{
+	LayoutEnumData data;
+	data.selectedOnly = selectedOnly;
+	data.skipLocked = skipLocked;
+	obs_scene_enum_items(scene, CollectLayoutItems, &data);
+
+	std::reverse(data.items.begin(), data.items.end());
+	return std::move(data.items);
+}
+} // namespace
+
+std::vector<OBSSceneItem> OBSBasic::GetLayoutSceneItems(bool selectedOnly)
+{
+	OBSScene scene = GetCurrentScene();
+	if (!scene)
+		return {};
+
+	return GetLayoutItems(scene, selectedOnly, true);
+}
+
+OBSBasic::LayoutApplyResult OBSBasic::ApplyLayoutRects(const std::vector<QRectF> &rects,
+						       const std::vector<OBSSceneItem> &assigned,
+						       const QString &templateName)
+{
+	LayoutApplyResult result;
+
+	OBSScene scene = GetCurrentScene();
+	if (!scene)
+		return result;
+
+	obs_video_info ovi;
+	obs_get_video_info(&ovi);
+	const float width = float(ovi.base_width);
+	const float height = float(ovi.base_height);
+
+	OBSDataAutoRelease wrapper = obs_scene_save_transform_states(scene, true);
+
+	const size_t count = std::min(rects.size(), assigned.size());
+	for (size_t i = 0; i < count; i++) {
+		const OBSSceneItem &item = assigned[i];
+
+		/* an empty slot, or a source that has since left this scene */
+		obs_sceneitem_t *rawItem = item;
+		if (!rawItem || obs_sceneitem_get_scene(rawItem) != static_cast<obs_scene_t *>(scene))
+			continue;
+
+		const QRectF &slot = rects[i];
+
+		obs_transform_info info;
+		vec2_set(&info.pos, float(slot.x()) * width, float(slot.y()) * height);
+		vec2_set(&info.scale, 1.0f, 1.0f);
+		info.rot = 0.0f;
+		info.alignment = OBS_ALIGN_LEFT | OBS_ALIGN_TOP;
+		vec2_set(&info.bounds, float(slot.width()) * width, float(slot.height()) * height);
+		info.bounds_type = OBS_BOUNDS_SCALE_INNER;
+		info.bounds_alignment = OBS_ALIGN_CENTER;
+		info.crop_to_bounds = obs_sceneitem_get_bounds_crop(item);
+
+		obs_sceneitem_set_info2(item, &info);
+		result.applied++;
+	}
+
+	if (result.applied == 0)
+		return result;
+
+	OBSDataAutoRelease rwrapper = obs_scene_save_transform_states(scene, true);
+
+	std::string undo_data(obs_data_get_json(wrapper));
+	std::string redo_data(obs_data_get_json(rwrapper));
+	undo_s.add_action(QTStr("Undo.LayoutTemplate")
+				  .arg(templateName, obs_source_get_name(obs_scene_get_source(scene))),
+			  undo_redo, undo_redo, undo_data, redo_data);
+
+	result.leftover = std::max(0, int(GetLayoutItems(scene, false, true).size()) - result.applied);
+	return result;
+}
+
+/* The bounding box of every visible source, so the current arrangement can be saved as a template. */
+std::vector<QRectF> OBSBasic::GetCurrentLayoutRects()
+{
+	std::vector<QRectF> rects;
+
+	OBSScene scene = GetCurrentScene();
+	if (!scene)
+		return rects;
+
+	obs_video_info ovi;
+	obs_get_video_info(&ovi);
+	const double width = double(ovi.base_width);
+	const double height = double(ovi.base_height);
+
+	for (const OBSSceneItem &item : GetLayoutItems(scene, false, false)) {
+		matrix4 box;
+		obs_sceneitem_get_box_transform(item, &box);
+
+		double minX = 0, minY = 0, maxX = 0, maxY = 0;
+		for (int i = 0; i < 4; i++) {
+			vec3 corner;
+			vec3_set(&corner, float(i & 1), float(i >> 1), 0.0f);
+			vec3_transform(&corner, &corner, &box);
+
+			if (i == 0) {
+				minX = maxX = corner.x;
+				minY = maxY = corner.y;
+			} else {
+				minX = std::min(minX, double(corner.x));
+				maxX = std::max(maxX, double(corner.x));
+				minY = std::min(minY, double(corner.y));
+				maxY = std::max(maxY, double(corner.y));
+			}
+		}
+
+		/* keep the part that is on the canvas, and ignore sources that are not visible there */
+		minX = std::clamp(minX / width, 0.0, 1.0);
+		maxX = std::clamp(maxX / width, 0.0, 1.0);
+		minY = std::clamp(minY / height, 0.0, 1.0);
+		maxY = std::clamp(maxY / height, 0.0, 1.0);
+
+		if (maxX - minX < 0.005 || maxY - minY < 0.005)
+			continue;
+
+		rects.push_back(QRectF(minX, minY, maxX - minX, maxY - minY));
+	}
+
+	return rects;
+}
+
+void OBSBasic::on_actionLayoutTemplates_triggered()
+{
+	/* modal, so the scene's sources cannot change while the slots are assigned;
+	 * the dialog deletes itself when closed */
+	OBSLayoutTemplates *dialog = new OBSLayoutTemplates(this);
+	dialog->setWindowModality(Qt::WindowModal);
+	dialog->show();
 }
 
 void OBSBasic::CenterSelectedSceneItems(const CenterType &centerType)

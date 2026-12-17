@@ -41,6 +41,7 @@
 
 #include <QAccessible>
 #include <QPointer>
+#include <QRectF>
 #include <QSystemTrayIcon>
 
 #include <deque>
@@ -1210,6 +1211,7 @@ private slots:
 	void on_actionFlipHorizontal_triggered();
 	void on_actionFlipVertical_triggered();
 	void on_actionFitToScreen_triggered();
+	void on_actionLayoutTemplates_triggered();
 	void on_actionStretchToScreen_triggered();
 	void on_actionCenterToScreen_triggered();
 	void on_actionVerticalCenter_triggered();
@@ -1324,6 +1326,18 @@ public:
 	}
 
 	OBSScene GetCurrentScene();
+
+	/* Layout templates: rects are canvas-normalized. */
+	struct LayoutApplyResult {
+		int applied = 0;
+		int leftover = 0;
+	};
+	/* Visible, unlocked sources of the current scene in Sources list order (top first). */
+	std::vector<OBSSceneItem> GetLayoutSceneItems(bool selectedOnly);
+	/* assigned[i] is placed in rects[i]; null entries leave that rect empty. */
+	LayoutApplyResult ApplyLayoutRects(const std::vector<QRectF> &rects, const std::vector<OBSSceneItem> &assigned,
+					   const QString &templateName);
+	std::vector<QRectF> GetCurrentLayoutRects();
 
 	inline OBSSource GetCurrentSceneSource()
 	{

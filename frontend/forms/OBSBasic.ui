@@ -866,6 +866,7 @@
     <addaction name="transformMenu"/>
     <addaction name="orderMenu"/>
     <addaction name="scalingMenu"/>
+    <addaction name="actionLayoutTemplates"/>
     <addaction name="actionLockPreview"/>
     <addaction name="separator"/>
     <addaction name="actionAdvAudioProperties"/>
@@ -1751,6 +1752,11 @@
   <action name="actionRotate180">
    <property name="text">
     <string>Basic.MainMenu.Edit.Transform.Rotate180</string>
+   </property>
+  </action>
+  <action name="actionLayoutTemplates">
+   <property name="text">
+    <string>Basic.MainMenu.Edit.LayoutTemplates</string>
    </property>
   </action>
   <action name="actionFitToScreen">
