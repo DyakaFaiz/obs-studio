@@ -3,6 +3,8 @@
 
 #include <widgets/OBSBasic.hpp>
 
+#include <QLabel>
+
 #include "moc_OBSBasicStatusBar.cpp"
 
 static constexpr int bitrateUpdateSeconds = 2;
@@ -35,6 +37,11 @@ OBSBasicStatusBar::OBSBasicStatusBar(QWidget *parent)
 	statusWidget->ui->delayFrame->hide();
 	statusWidget->ui->issuesFrame->hide();
 	statusWidget->ui->kbps->hide();
+
+	/* permanent widgets are laid out in order, so this stays left of statusWidget */
+	QLabel *authorLabel = new QLabel("Dyaka Faiz", this);
+	authorLabel->setContentsMargins(8, 0, 8, 0);
+	addPermanentWidget(authorLabel);
 
 	addPermanentWidget(statusWidget, 1);
 	setMinimumHeight(statusWidget->height());
