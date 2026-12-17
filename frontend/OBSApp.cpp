@@ -55,6 +55,10 @@
 #include <sys/socket.h>
 #endif
 
+#ifdef _WIN32
+#include <utility/PowerPointSource.hpp>
+#endif
+
 #include "moc_OBSApp.cpp"
 
 using namespace std;
@@ -2085,6 +2089,11 @@ void OBSApp::loadAppModules()
 	pluginManager_->setPluginMode(mode);
 
 	pluginManager_->loadAllPlugins(portable_mode);
+
+#ifdef _WIN32
+	/* before any scene collection loads, so saved PowerPoint sources can be created */
+	RegisterPowerPointSource();
+#endif
 }
 
 void OBSApp::handlePluginLoadState()

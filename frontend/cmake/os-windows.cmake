@@ -16,6 +16,8 @@ target_sources(
   obs-studio
   PRIVATE
     cmake/windows/obs.manifest
+    dialogs/OBSPowerPointPresenter.cpp
+    dialogs/OBSPowerPointPresenter.hpp
     dialogs/OBSUpdate.cpp
     dialogs/OBSUpdate.hpp
     forms/OBSUpdate.ui
@@ -24,6 +26,13 @@ target_sources(
     utility/AutoUpdateThread.hpp
     utility/CrashHandler_Windows.cpp
     utility/NativeEventFilter_Windows.cpp
+    utility/PowerPointCom.hpp
+    utility/PowerPointExporter.cpp
+    utility/PowerPointExporter.hpp
+    utility/PowerPointLive.cpp
+    utility/PowerPointLive.hpp
+    utility/PowerPointSource.cpp
+    utility/PowerPointSource.hpp
     utility/WhatsNewBrowserInitThread.cpp
     utility/WhatsNewBrowserInitThread.hpp
     utility/WhatsNewInfoThread.cpp
@@ -48,6 +57,8 @@ target_link_libraries(
   obs-studio
   PRIVATE
     crypt32
+    ole32
+    oleaut32
     OBS::blake2
     OBS::updater-manifest
     OBS::w32-pthreads

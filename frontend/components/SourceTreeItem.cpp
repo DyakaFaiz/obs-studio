@@ -6,18 +6,49 @@
 #include <qt-wrappers.hpp>
 #include <Idian/Utils.hpp>
 
+#include <QApplication>
 #include <QCheckBox>
 #include <QLineEdit>
 #include <QPainter>
+#include <QToolButton>
 
 #include "plugin-manager/PluginManager.hpp"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+
+#include <dialogs/OBSPowerPointPresenter.hpp>
 #endif
 
 #include "moc_SourceTreeItem.cpp"
+
+#ifdef _WIN32
+/* A small screen on a stand, drawn in the text color so it fits light and dark themes. */
+static QIcon PresenterIcon()
+{
+	const qreal ratio = 2.0;
+	QPixmap pixmap(int(16 * ratio), int(16 * ratio));
+	pixmap.setDevicePixelRatio(ratio);
+	pixmap.fill(Qt::transparent);
+
+	QPainter p(&pixmap);
+	p.setRenderHint(QPainter::Antialiasing);
+
+	QPen pen(QApplication::palette().color(QPalette::WindowText));
+	pen.setWidthF(1.4);
+	pen.setCapStyle(Qt::RoundCap);
+	pen.setJoinStyle(Qt::RoundJoin);
+	p.setPen(pen);
+	p.setBrush(Qt::NoBrush);
+
+	p.drawRoundedRect(QRectF(2.0, 2.5, 12.0, 8.5), 1.5, 1.5);
+	p.drawLine(QPointF(8.0, 11.0), QPointF(8.0, 13.0));
+	p.drawLine(QPointF(5.0, 13.5), QPointF(11.0, 13.5));
+
+	return QIcon(pixmap);
+}
+#endif
 
 static inline OBSScene GetCurrentScene()
 {
@@ -93,6 +124,26 @@ SourceTreeItem::SourceTreeItem(SourceTree *tree_, OBSSceneItem sceneitem_) : tre
 	lock->setAccessibleDescription(QTStr("Basic.Main.Sources.LockDescription").arg(name));
 	lock->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
 
+	/* PowerPoint sources get a button next to the eye that opens their presenter window */
+	QToolButton *presenter = nullptr;
+#ifdef _WIN32
+	if (strcmp(id, "powerpoint_source") == 0) {
+		presenter = new QToolButton();
+		presenter->setIcon(PresenterIcon());
+		presenter->setIconSize(QSize(16, 16));
+		presenter->setAutoRaise(true);
+		presenter->setCursor(Qt::PointingHandCursor);
+		presenter->setFocusPolicy(Qt::NoFocus);
+		presenter->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
+		presenter->setToolTip(QTStr("PowerPoint.OpenPresenter"));
+		presenter->setAccessibleName(QTStr("PowerPoint.OpenPresenter"));
+		presenter->setStyleSheet("background: none;");
+
+		connect(presenter, &QToolButton::clicked, this,
+			[this]() { OpenPowerPointPresenter(obs_sceneitem_get_source(sceneitem)); });
+	}
+#endif
+
 	label = new OBSSourceLabel(source);
 	label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 	label->setAttribute(Qt::WA_TranslucentBackground);
@@ -122,6 +173,8 @@ SourceTreeItem::SourceTreeItem(SourceTree *tree_, OBSSceneItem sceneitem_) : tre
 		boxLayout->addSpacing(2);
 	}
 	boxLayout->addWidget(label);
+	if (presenter)
+		boxLayout->addWidget(presenter);
 	boxLayout->addWidget(vis);
 	boxLayout->addWidget(lock);
 
