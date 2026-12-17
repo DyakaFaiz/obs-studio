@@ -1,0 +1,321 @@
+uniform float4x4 ViewProj;
+uniform texture2d tex_a;
+uniform texture2d tex_b;
+uniform float progress;
+uniform float2 texel;
+uniform float strength;
+uniform float2 wipe_dir;
+uniform float softness;
+
+sampler_state textureSampler {
+	Filter    = Linear;
+	AddressU  = Clamp;
+	AddressV  = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData vert_out;
+	vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = v_in.uv;
+	return vert_out;
+}
+
+float hash(float n)
+{
+	return frac(sin(n) * 43758.5453);
+}
+
+float4 mix_at(float2 uv, float t)
+{
+	return lerp(tex_a.Sample(textureSampler, uv), tex_b.Sample(textureSampler, uv), t);
+}
+
+float4 PSGlitch(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float peak = sin(3.14159265 * progress);
+	float intensity = strength * peak;
+
+	float rows = 24.0;
+	float row = floor(uv.y * rows);
+	float step_id = floor(progress * 14.0);
+
+	/* each row switches from A to B at its own moment */
+	float switch_at = hash(row * 3.1 + 1.0) * 0.8 + 0.1;
+	float use_b = progress > switch_at ? 1.0 : 0.0;
+
+	/* horizontal row displacement, only on some rows */
+	float active = hash(row * 1.7 + step_id * 5.3) < (0.15 + 0.5 * intensity) ? 1.0 : 0.0;
+	float shift = (hash(row + step_id * 7.13) - 0.5) * 0.25 * intensity * active;
+
+	float split = 0.02 * intensity * active;
+
+	float2 uv_r = float2(uv.x + shift + split, uv.y);
+	float2 uv_g = float2(uv.x + shift, uv.y);
+	float2 uv_b = float2(uv.x + shift - split, uv.y);
+
+	float4 c_r = lerp(tex_a.Sample(textureSampler, uv_r), tex_b.Sample(textureSampler, uv_r), use_b);
+	float4 c_g = lerp(tex_a.Sample(textureSampler, uv_g), tex_b.Sample(textureSampler, uv_g), use_b);
+	float4 c_b = lerp(tex_a.Sample(textureSampler, uv_b), tex_b.Sample(textureSampler, uv_b), use_b);
+
+	return float4(c_r.r, c_g.g, c_b.b, c_g.a);
+}
+
+float4 PSBlur(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float t = smoothstep(0.0, 1.0, progress);
+	float r = strength * 60.0 * sin(3.14159265 * progress);
+
+	float2 o1 = texel * r;
+	float2 o2 = texel * r * 0.5;
+	float2 d = float2(0.70710678, 0.70710678);
+
+	float4 sum = mix_at(uv, t);
+
+	sum += mix_at(uv + float2( o1.x, 0.0), t);
+	sum += mix_at(uv + float2(-o1.x, 0.0), t);
+	sum += mix_at(uv + float2(0.0,  o1.y), t);
+	sum += mix_at(uv + float2(0.0, -o1.y), t);
+	sum += mix_at(uv + o1 * d, t);
+	sum += mix_at(uv - o1 * d, t);
+	sum += mix_at(uv + o1 * float2( d.x, -d.y), t);
+	sum += mix_at(uv + o1 * float2(-d.x,  d.y), t);
+
+	sum += mix_at(uv + float2( o2.x, 0.0), t);
+	sum += mix_at(uv + float2(-o2.x, 0.0), t);
+	sum += mix_at(uv + float2(0.0,  o2.y), t);
+	sum += mix_at(uv + float2(0.0, -o2.y), t);
+	sum += mix_at(uv + o2 * d, t);
+	sum += mix_at(uv - o2 * d, t);
+	sum += mix_at(uv + o2 * float2( d.x, -d.y), t);
+	sum += mix_at(uv + o2 * float2(-d.x,  d.y), t);
+
+	return sum / 17.0;
+}
+
+float4 PSWipe(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float4 a_color = tex_a.Sample(textureSampler, uv);
+	float4 b_color = tex_b.Sample(textureSampler, uv);
+
+	/* 0 at the leading side of the wipe, 1 at the trailing side */
+	float pos = dot(uv - 0.5, wipe_dir) + 0.5;
+	float edge = lerp(0.0, 1.0 + softness, progress);
+
+	float amount = 1.0;
+	if (softness > 0.0)
+		amount = saturate((edge - pos) / softness);
+	else
+		amount = pos <= edge ? 1.0 : 0.0;
+
+	return lerp(a_color, b_color, amount);
+}
+
+float4 PSZoom(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 c = float2(0.5, 0.5);
+	float z = strength * 1.5;
+
+	/* both scenes only ever zoom in, so sampling never leaves the texture */
+	float2 uv_a = c + (uv - c) / (1.0 + z * progress);
+	float2 uv_b = c + (uv - c) / (1.0 + z * (1.0 - progress));
+	float t = smoothstep(0.0, 1.0, progress);
+
+	return lerp(tex_a.Sample(textureSampler, uv_a), tex_b.Sample(textureSampler, uv_b), t);
+}
+
+/* rotate around the center and scale up just enough to keep the corners covered */
+float2 rotate_cover(float2 uv, float ang)
+{
+	float aspect = texel.y / texel.x;
+	float2 p = (uv - 0.5) * float2(aspect, 1.0);
+	float cs = cos(ang);
+	float sn = sin(ang);
+	float2 r = float2(cs * p.x - sn * p.y, sn * p.x + cs * p.y);
+	float cover = abs(cs) + max(aspect, 1.0 / aspect) * abs(sn);
+
+	r = r / cover;
+	return r / float2(aspect, 1.0) + 0.5;
+}
+
+float4 PSSpin(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float ang = strength * 3.14159265;
+
+	float2 uv_a = rotate_cover(uv, ang * progress);
+	float2 uv_b = rotate_cover(uv, -ang * (1.0 - progress));
+	float t = smoothstep(0.0, 1.0, progress);
+
+	return lerp(tex_a.Sample(textureSampler, uv_a), tex_b.Sample(textureSampler, uv_b), t);
+}
+
+float4 PSPixelate(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float block = 1.0 + strength * 80.0 * sin(3.14159265 * progress);
+	float2 cell = texel * block;
+	float2 uv_q = (floor(uv / cell) + 0.5) * cell;
+	float t = smoothstep(0.35, 0.65, progress);
+
+	return mix_at(uv_q, t);
+}
+
+float4 PSRipple(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float aspect = texel.y / texel.x;
+	float2 d = (uv - 0.5) * float2(aspect, 1.0);
+	float dist = length(d);
+	float2 dir = d / max(dist, 0.0001);
+
+	float amp = strength * 0.04 * sin(3.14159265 * progress);
+	float wave = sin(dist * 40.0 - progress * 18.0) * amp;
+	float2 off = dir * wave / float2(aspect, 1.0);
+	float t = smoothstep(0.0, 1.0, progress);
+
+	return mix_at(uv + off, t);
+}
+
+float4 PSPageCurl(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float r = 0.03 + strength * 0.15;
+
+	/* x position of the curl axis; the page peels from the right edge to the left */
+	float c = lerp(1.0, -3.14159265 * r - 0.001, progress);
+	float d = uv.x - c;
+
+	/* sample everything up front, the branches below only pick a result */
+	float ang = asin(saturate(d / r));
+	float s_back = c + r * (3.14159265 - ang);
+	float s_front = c + r * ang;
+
+	float4 a_flat = tex_a.Sample(textureSampler, uv);
+	float4 a_back = tex_a.Sample(textureSampler, float2(s_back, uv.y));
+	float4 a_front = tex_a.Sample(textureSampler, float2(s_front, uv.y));
+	float4 b_color = tex_b.Sample(textureSampler, uv);
+
+	float4 result = b_color;
+	if (d < 0.0) {
+		result = a_flat;
+	} else if (d <= r) {
+		if (s_back >= 0.0 && s_back <= 1.0) {
+			/* back of the paper, slightly lighter */
+			float3 rgb = lerp(a_back.rgb, float3(1.0, 1.0, 1.0), 0.2) * (0.75 + 0.25 * cos(ang));
+			result = float4(rgb, a_back.a);
+		} else if (s_front >= 0.0 && s_front <= 1.0) {
+			result = float4(a_front.rgb * (0.55 + 0.45 * cos(ang)), a_front.a);
+		}
+	} else {
+		/* soft shadow the curl casts onto the new scene */
+		float shade = 1.0 - 0.35 * exp(-(d - r) * 8.0);
+		result = float4(b_color.rgb * shade, b_color.a);
+	}
+
+	return result;
+}
+
+float4 PSDissolve(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float cell = 1.0 + strength * 24.0;
+	float2 g = floor(uv / (texel * cell));
+	float n = hash(dot(g, float2(12.9898, 78.233)));
+
+	float soft = 0.15;
+	float time = progress * (1.0 + soft);
+	float amount = saturate((time - n) / soft);
+
+	return lerp(tex_a.Sample(textureSampler, uv), tex_b.Sample(textureSampler, uv), amount);
+}
+
+technique Glitch
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSGlitch(v_in);
+	}
+}
+
+technique Blur
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSBlur(v_in);
+	}
+}
+
+technique Wipe
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSWipe(v_in);
+	}
+}
+
+technique Zoom
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSZoom(v_in);
+	}
+}
+
+technique Spin
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSSpin(v_in);
+	}
+}
+
+technique Pixelate
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSPixelate(v_in);
+	}
+}
+
+technique Ripple
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSRipple(v_in);
+	}
+}
+
+technique PageCurl
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSPageCurl(v_in);
+	}
+}
+
+technique Dissolve
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSDissolve(v_in);
+	}
+}

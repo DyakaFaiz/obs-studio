@@ -12,6 +12,7 @@ target_sources(
     transition-fade.c
     transition-luma-wipe.c
     transition-slide.c
+    transition-stylized.c
     transition-stinger.c
     transition-swipe.c
 )
