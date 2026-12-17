@@ -641,6 +641,18 @@ static void total_slides_proc(void *data, calldata_t *cd)
 	calldata_set_int(cd, "total_files", ss->files.num);
 }
 
+static void goto_slide_proc(void *data, calldata_t *cd)
+{
+	struct slideshow *ss = data;
+	long long index = calldata_int(cd, "index");
+
+	if (index < 0 || (size_t)index >= ss->files.num)
+		return;
+
+	ss->cur_item = (size_t)index;
+	do_transition(ss, false);
+}
+
 static void ss_destroy(void *data)
 {
 	struct slideshow *ss = data;
@@ -681,6 +693,7 @@ static void *ss_create(obs_data_t *settings, obs_source_t *source)
 
 	proc_handler_add(ph, "void current_index(out int current_index)", current_slide_proc, ss);
 	proc_handler_add(ph, "void total_files(out int total_files)", total_slides_proc, ss);
+	proc_handler_add(ph, "void goto_slide(int index)", goto_slide_proc, ss);
 
 	signal_handler_t *sh = obs_source_get_signal_handler(ss->source);
 	signal_handler_add(sh, "void slide_changed(int index, string path)");
