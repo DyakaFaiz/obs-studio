@@ -8,6 +8,18 @@
 #define S_DIRECTION             "direction"
 #define S_LOGO                  "logo"
 #define S_SHADOW                "shadow"
+#define S_SOUND_ON              "sound_enabled"
+#define S_SOUND_IN              "sound"
+#define S_SOUND_OUT             "sound_out"
+#define S_SOUND_VOLUME          "sound_volume"
+#define S_SOUND_MONITOR         "sound_monitor"
+
+#define SOUND_IN                0
+#define SOUND_OUT               1
+#define SOUND_COUNT             2
+
+/* the progress at which the logo starts to leave, as in the LogoFly shader */
+#define LOGO_EXIT_PROGRESS      0.62f
 
 #define T_SOFTNESS              obs_module_text("Wipe.Softness")
 #define T_DIRECTION             obs_module_text("Direction")
@@ -62,6 +74,11 @@ struct stylized_info {
 
 	gs_image_file_ex_t logo;
 
+	/* sound effects of the logo transition, private media sources for arriving and leaving */
+	obs_source_t *sound[SOUND_COUNT];
+	bool sound_playing[SOUND_COUNT];
+	bool exit_sound_played;
+
 	float strength;
 	float softness;
 	float shadow;
@@ -87,12 +104,133 @@ static void stylized_load_logo(struct stylized_info *s, const char *path)
 	obs_leave_graphics();
 }
 
+static void stylized_stop_sound(struct stylized_info *s)
+{
+	for (size_t i = 0; i < SOUND_COUNT; i++) {
+		if (s->sound[i] && s->sound_playing[i])
+			obs_source_remove_active_child(s->source, s->sound[i]);
+		s->sound_playing[i] = false;
+	}
+}
+
+static void stylized_release_sounds(struct stylized_info *s)
+{
+	stylized_stop_sound(s);
+	for (size_t i = 0; i < SOUND_COUNT; i++) {
+		obs_source_release(s->sound[i]);
+		s->sound[i] = NULL;
+	}
+}
+
+/* Starts a sound effect from its beginning. */
+static void stylized_play_sound(struct stylized_info *s, size_t index)
+{
+	if (!s->sound[index])
+		return;
+
+	if (s->sound_playing[index]) {
+		obs_source_media_restart(s->sound[index]);
+	} else {
+		/* activating it starts it from the beginning */
+		obs_source_add_active_child(s->source, s->sound[index]);
+		s->sound_playing[index] = true;
+	}
+}
+
+static void stylized_update_sound(struct stylized_info *s, obs_data_t *settings)
+{
+	if (!obs_data_get_bool(settings, S_SOUND_ON)) {
+		stylized_release_sounds(s);
+		return;
+	}
+
+	/* monitoring is how the sound reaches this computer's speakers */
+	const bool monitor = obs_data_get_bool(settings, S_SOUND_MONITOR);
+	const float volume = (float)obs_data_get_int(settings, S_SOUND_VOLUME) / 100.0f;
+	const char *settings_keys[SOUND_COUNT] = {S_SOUND_IN, S_SOUND_OUT};
+	const char *builtins[SOUND_COUNT] = {"logo_swoosh_in.wav", "logo_swoosh_out.wav"};
+
+	for (size_t i = 0; i < SOUND_COUNT; i++) {
+		const char *file = obs_data_get_string(settings, settings_keys[i]);
+		char *builtin = *file ? NULL : obs_module_file(builtins[i]);
+
+		obs_data_t *media = obs_data_create();
+		obs_data_set_string(media, "local_file", *file ? file : builtin);
+		obs_data_set_bool(media, "is_local_file", true);
+		obs_data_set_bool(media, "looping", false);
+		obs_data_set_bool(media, "restart_on_activate", true);
+		obs_data_set_bool(media, "close_when_inactive", false);
+
+		if (s->sound[i])
+			obs_source_update(s->sound[i], media);
+		else
+			s->sound[i] = obs_source_create_private("ffmpeg_source", "logo-fly-sound", media);
+
+		obs_data_release(media);
+		bfree(builtin);
+
+		if (!s->sound[i])
+			continue;
+
+		obs_source_set_volume(s->sound[i], volume);
+		obs_source_set_monitoring_enabled(s->sound[i], monitor);
+	}
+}
+
+static void stylized_transition_start(void *data)
+{
+	struct stylized_info *s = data;
+
+	s->exit_sound_played = false;
+	stylized_play_sound(s, SOUND_IN);
+}
+
+static void stylized_transition_stop(void *data)
+{
+	stylized_stop_sound(data);
+}
+
+static void stylized_video_tick(void *data, float seconds)
+{
+	UNUSED_PARAMETER(seconds);
+
+	struct stylized_info *s = data;
+	if (!s->sound_playing[SOUND_IN])
+		return;
+
+	const float t = obs_transition_get_time(s->source);
+	if (!s->exit_sound_played && t >= LOGO_EXIT_PROGRESS) {
+		s->exit_sound_played = true;
+		stylized_play_sound(s, SOUND_OUT);
+	}
+}
+
+static void stylized_enum_active_sources(void *data, obs_source_enum_proc_t enum_callback, void *param)
+{
+	struct stylized_info *s = data;
+	for (size_t i = 0; i < SOUND_COUNT; i++) {
+		if (s->sound[i] && s->sound_playing[i])
+			enum_callback(s->source, s->sound[i], param);
+	}
+}
+
+static void stylized_enum_all_sources(void *data, obs_source_enum_proc_t enum_callback, void *param)
+{
+	struct stylized_info *s = data;
+	for (size_t i = 0; i < SOUND_COUNT; i++) {
+		if (s->sound[i])
+			enum_callback(s->source, s->sound[i], param);
+	}
+}
+
 static void stylized_update(void *data, obs_data_t *settings)
 {
 	struct stylized_info *s = data;
 
 	if (s->type->logo)
 		stylized_load_logo(s, obs_data_get_string(settings, S_LOGO));
+	if (s->type->logo)
+		stylized_update_sound(s, settings);
 
 	s->strength = (float)obs_data_get_double(settings, S_STRENGTH);
 	s->softness = (float)obs_data_get_double(settings, S_SOFTNESS);
@@ -155,6 +293,8 @@ static void stylized_destroy(void *data)
 {
 	struct stylized_info *s = data;
 
+	stylized_release_sounds(s);
+
 	obs_enter_graphics();
 	gs_image_file_ex_free(&s->logo);
 	gs_effect_destroy(s->effect);
@@ -189,6 +329,15 @@ static obs_properties_t *stylized_properties(void *data, void *type_data)
 					"Images (*.png *.jpg *.jpeg *.bmp *.gif *.webp);;All Files (*.*)", NULL);
 		obs_properties_add_float_slider(props, S_SOFTNESS, obs_module_text("LogoFly.Blur"), 0.0, 1.0, 0.05);
 		obs_properties_add_float_slider(props, S_SHADOW, obs_module_text("LogoFly.Shadow"), 0.0, 1.0, 0.05);
+
+		obs_properties_add_bool(props, S_SOUND_ON, obs_module_text("LogoFly.SoundOn"));
+		obs_properties_add_path(props, S_SOUND_IN, obs_module_text("LogoFly.SoundIn"), OBS_PATH_FILE,
+					"Audio (*.wav *.mp3 *.ogg *.m4a *.flac *.aac);;All Files (*.*)", NULL);
+		obs_properties_add_path(props, S_SOUND_OUT, obs_module_text("LogoFly.SoundOut"), OBS_PATH_FILE,
+					"Audio (*.wav *.mp3 *.ogg *.m4a *.flac *.aac);;All Files (*.*)", NULL);
+		obs_properties_add_int_slider(props, S_SOUND_VOLUME, obs_module_text("LogoFly.SoundVolume"), 0, 100,
+					      1);
+		obs_properties_add_bool(props, S_SOUND_MONITOR, obs_module_text("LogoFly.SoundMonitor"));
 	}
 
 	return props;
@@ -206,6 +355,9 @@ static void stylized_defaults(void *type_data, obs_data_t *settings)
 		if (type->logo) {
 			obs_data_set_default_double(settings, S_SOFTNESS, 0.6);
 			obs_data_set_default_double(settings, S_SHADOW, 0.6);
+			obs_data_set_default_bool(settings, S_SOUND_ON, true);
+			obs_data_set_default_int(settings, S_SOUND_VOLUME, 80);
+			obs_data_set_default_bool(settings, S_SOUND_MONITOR, true);
 		}
 	}
 }
@@ -279,12 +431,48 @@ static float mix_b_soft(void *data, float t)
 	return t * t * (3.0f - 2.0f * t);
 }
 
+static void add_audio(struct obs_source_audio_mix *audio, obs_source_t *source, uint32_t mixers, size_t channels)
+{
+	struct obs_source_audio_mix sound;
+	obs_source_get_audio_mix(source, &sound);
+
+	for (size_t mix = 0; mix < MAX_AUDIO_MIXES; mix++) {
+		if ((mixers & (1 << mix)) == 0)
+			continue;
+
+		for (size_t ch = 0; ch < channels; ch++) {
+			float *out = audio->output[mix].data[ch];
+			const float *in = sound.output[mix].data[ch];
+			for (size_t i = 0; i < AUDIO_OUTPUT_FRAMES; i++)
+				out[i] += in[i];
+		}
+	}
+}
+
 static bool stylized_audio_render(void *data, uint64_t *ts_out, struct obs_source_audio_mix *audio, uint32_t mixers,
 				  size_t channels, size_t sample_rate)
 {
 	struct stylized_info *s = data;
-	return obs_transition_audio_render(s->source, ts_out, audio, mixers, channels, sample_rate,
-					   s->type->logo ? mix_a_soft : mix_a, s->type->logo ? mix_b_soft : mix_b);
+	const bool success = obs_transition_audio_render(s->source, ts_out, audio, mixers, channels, sample_rate,
+							 s->type->logo ? mix_a_soft : mix_a,
+							 s->type->logo ? mix_b_soft : mix_b);
+
+	bool mixed = false;
+	for (size_t i = 0; i < SOUND_COUNT; i++) {
+		if (!s->sound_playing[i] || obs_source_audio_pending(s->sound[i]))
+			continue;
+
+		const uint64_t ts = obs_source_get_audio_timestamp(s->sound[i]);
+		if (!ts)
+			continue;
+		if (!*ts_out || ts < *ts_out)
+			*ts_out = ts;
+
+		add_audio(audio, s->sound[i], mixers, channels);
+		mixed = true;
+	}
+
+	return success || mixed;
 }
 
 void register_stylized_transitions(void)
@@ -300,6 +488,11 @@ void register_stylized_transitions(void)
 			.update = stylized_update,
 			.video_render = stylized_video_render,
 			.audio_render = stylized_audio_render,
+			.transition_start = stylized_transition_start,
+			.transition_stop = stylized_transition_stop,
+			.video_tick = stylized_video_tick,
+			.enum_active_sources = stylized_enum_active_sources,
+			.enum_all_sources = stylized_enum_all_sources,
 			.get_properties2 = stylized_properties,
 			.get_defaults2 = stylized_defaults,
 		};
