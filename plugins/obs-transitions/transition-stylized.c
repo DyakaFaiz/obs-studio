@@ -1,10 +1,13 @@
 #include <obs-module.h>
+#include <graphics/image-file.h>
 
 /* clang-format off */
 
 #define S_STRENGTH              "strength"
 #define S_SOFTNESS              "softness"
 #define S_DIRECTION             "direction"
+#define S_LOGO                  "logo"
+#define S_SHADOW                "shadow"
 
 #define T_SOFTNESS              obs_module_text("Wipe.Softness")
 #define T_DIRECTION             obs_module_text("Direction")
@@ -24,6 +27,8 @@ struct stylized_type {
 	const char *strength_key;
 	double default_strength;
 	bool directional;
+	/* flies a user picture across the screen; strength is its size */
+	bool logo;
 };
 
 static const struct stylized_type stylized_types[] = {
@@ -36,6 +41,7 @@ static const struct stylized_type stylized_types[] = {
 	{"ripple_transition", "Ripple", "RippleTransition", "Ripple.Amount", 0.6, false},
 	{"page_curl_transition", "PageCurl", "PageCurlTransition", "PageCurl.Radius", 0.5, false},
 	{"dissolve_transition", "Dissolve", "DissolveTransition", "Dissolve.GrainSize", 0.3, false},
+	{"logo_fly_transition", "LogoFly", "LogoFlyTransition", "LogoFly.Size", 0.35, false, true},
 };
 
 struct stylized_info {
@@ -50,9 +56,15 @@ struct stylized_info {
 	gs_eparam_t *strength_param;
 	gs_eparam_t *dir_param;
 	gs_eparam_t *softness_param;
+	gs_eparam_t *logo_param;
+	gs_eparam_t *logo_aspect_param;
+	gs_eparam_t *shadow_param;
+
+	gs_image_file_ex_t logo;
 
 	float strength;
 	float softness;
+	float shadow;
 	struct vec2 wipe_dir;
 };
 
@@ -62,12 +74,29 @@ static const char *stylized_get_name(void *type_data)
 	return obs_module_text(type->name_key);
 }
 
+static void stylized_load_logo(struct stylized_info *s, const char *path)
+{
+	obs_enter_graphics();
+	gs_image_file_ex_free(&s->logo);
+	if (path && *path) {
+		gs_image_file_ex_init(&s->logo, path, GS_IMAGE_ALPHA_STRAIGHT);
+		gs_image_file_ex_init_texture(&s->logo);
+		if (!s->logo.loaded)
+			blog(LOG_WARNING, "Could not load transition logo '%s'", path);
+	}
+	obs_leave_graphics();
+}
+
 static void stylized_update(void *data, obs_data_t *settings)
 {
 	struct stylized_info *s = data;
 
+	if (s->type->logo)
+		stylized_load_logo(s, obs_data_get_string(settings, S_LOGO));
+
 	s->strength = (float)obs_data_get_double(settings, S_STRENGTH);
 	s->softness = (float)obs_data_get_double(settings, S_SOFTNESS);
+	s->shadow = (float)obs_data_get_double(settings, S_SHADOW);
 
 	/* direction names the side the new scene enters from, like Swipe/Slide */
 	switch ((int)obs_data_get_int(settings, S_DIRECTION)) {
@@ -114,6 +143,9 @@ static void *stylized_create(obs_data_t *settings, obs_source_t *source)
 	s->strength_param = gs_effect_get_param_by_name(effect, "strength");
 	s->dir_param = gs_effect_get_param_by_name(effect, "wipe_dir");
 	s->softness_param = gs_effect_get_param_by_name(effect, "softness");
+	s->logo_param = gs_effect_get_param_by_name(effect, "logo_tex");
+	s->logo_aspect_param = gs_effect_get_param_by_name(effect, "logo_aspect");
+	s->shadow_param = gs_effect_get_param_by_name(effect, "shadow");
 
 	stylized_update(s, settings);
 	return s;
@@ -124,6 +156,7 @@ static void stylized_destroy(void *data)
 	struct stylized_info *s = data;
 
 	obs_enter_graphics();
+	gs_image_file_ex_free(&s->logo);
 	gs_effect_destroy(s->effect);
 	obs_leave_graphics();
 
@@ -151,6 +184,13 @@ static obs_properties_t *stylized_properties(void *data, void *type_data)
 						0.05);
 	}
 
+	if (type->logo) {
+		obs_properties_add_path(props, S_LOGO, obs_module_text("LogoFly.Image"), OBS_PATH_FILE,
+					"Images (*.png *.jpg *.jpeg *.bmp *.gif *.webp);;All Files (*.*)", NULL);
+		obs_properties_add_float_slider(props, S_SOFTNESS, obs_module_text("LogoFly.Blur"), 0.0, 1.0, 0.05);
+		obs_properties_add_float_slider(props, S_SHADOW, obs_module_text("LogoFly.Shadow"), 0.0, 1.0, 0.05);
+	}
+
 	return props;
 }
 
@@ -163,6 +203,10 @@ static void stylized_defaults(void *type_data, obs_data_t *settings)
 		obs_data_set_default_double(settings, S_SOFTNESS, 0.1);
 	} else {
 		obs_data_set_default_double(settings, S_STRENGTH, type->default_strength);
+		if (type->logo) {
+			obs_data_set_default_double(settings, S_SOFTNESS, 0.6);
+			obs_data_set_default_double(settings, S_SHADOW, 0.6);
+		}
 	}
 }
 
@@ -184,6 +228,16 @@ static void stylized_callback(void *data, gs_texture_t *a, gs_texture_t *b, floa
 	gs_effect_set_float(s->strength_param, s->strength);
 	gs_effect_set_vec2(s->dir_param, &s->wipe_dir);
 	gs_effect_set_float(s->softness_param, s->softness);
+
+	/* an aspect of 0 tells the shader that there is no logo */
+	gs_texture_t *logo = s->type->logo ? s->logo.texture : NULL;
+	float logo_aspect = 0.0f;
+	if (logo && s->logo.cy)
+		logo_aspect = (float)s->logo.cx / (float)s->logo.cy;
+	if (logo)
+		gs_effect_set_texture_srgb(s->logo_param, logo);
+	gs_effect_set_float(s->logo_aspect_param, logo_aspect);
+	gs_effect_set_float(s->shadow_param, s->shadow);
 
 	while (gs_effect_loop(s->effect, s->type->tech_name))
 		gs_draw_sprite(NULL, 0, cx, cy);

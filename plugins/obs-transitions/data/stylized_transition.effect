@@ -6,6 +6,9 @@ uniform float2 texel;
 uniform float strength;
 uniform float2 wipe_dir;
 uniform float softness;
+uniform texture2d logo_tex;
+uniform float logo_aspect;
+uniform float shadow;
 
 sampler_state textureSampler {
 	Filter    = Linear;
@@ -239,6 +242,109 @@ float4 PSDissolve(VertData v_in) : TARGET
 	return lerp(tex_a.Sample(textureSampler, uv), tex_b.Sample(textureSampler, uv), amount);
 }
 
+/* The two scenes mixed by t and blurred; radius is a fraction of the canvas height. */
+float4 blurred_scene(float2 uv, float t, float radius)
+{
+	float canvas_aspect = texel.y / texel.x;
+	float2 r = float2(radius / canvas_aspect, radius);
+
+	float4 sum = mix_at(uv, t);
+
+	/* a golden angle spiral spreads the samples evenly over the disc, without visible copies */
+	for (int i = 1; i < 64; i++) {
+		float angle = float(i) * 2.39996323;
+		float dist = sqrt(float(i) / 64.0);
+		sum += mix_at(uv + r * float2(cos(angle), sin(angle)) * dist, t);
+	}
+
+	return sum / 64.0;
+}
+
+/* Coverage of the logo's soft shadow: its own alpha, moved down and right and spread out. Offset
+ * and spread are fractions of the logo's height, so the shadow shrinks with the logo. */
+float logo_shadow(float2 logo_uv)
+{
+	float aspect = max(logo_aspect, 0.0001);
+	float2 center = logo_uv - float2(0.05 / aspect, 0.08);
+	float sum = 0.0;
+
+	for (int i = 0; i < 48; i++) {
+		float angle = float(i) * 2.39996323;
+		float dist = sqrt((float(i) + 0.5) / 48.0) * 0.12;
+		float2 p = center + float2(cos(angle) / aspect, sin(angle)) * dist;
+		float inside = step(0.0, p.x) * step(p.x, 1.0) * step(0.0, p.y) * step(p.y, 1.0);
+		sum += logo_tex.Sample(textureSampler, p).a * inside;
+	}
+
+	return sum / 48.0;
+}
+
+/* A logo flies in from beyond the right edge while the picture blurs, grows a little in the middle
+ * while the scenes change, then shrinks away past the left edge as the picture sharpens again. */
+float4 PSLogoFly(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float x = 0.5;
+	float scale = 1.0;
+	float y = 0.5;
+	float tilt = 0.0;
+
+	/* the position eases gently so the logo is seen crossing from the very edge, while the size
+	 * stays small for longer, which reads as distance */
+	if (progress < 0.38) {
+		float t = progress / 0.38;
+		x = lerp(1.12, 0.5, smoothstep(0.0, 1.0, t));
+		scale = lerp(0.05, 1.0, t * t);
+
+		/* lean to the right (clockwise) on the way in, easing upright on arrival; the path arcs a
+		 * little like the end of a pendulum */
+		tilt = 0.38 * (1.0 - smoothstep(0.3, 1.0, t));
+		y = 0.5 - 0.09 * sin(t * 3.14159265);
+	} else if (progress > 0.62) {
+		float t = (progress - 0.62) / 0.38;
+		x = lerp(0.5, -0.12, smoothstep(0.0, 1.0, t));
+		scale = lerp(0.05, 1.0, (1.0 - t) * (1.0 - t));
+
+		/* lean to the left on the way out, following the direction of travel, on the same arc */
+		tilt = -0.38 * smoothstep(0.0, 0.7, t);
+		y = 0.5 - 0.09 * sin(t * 3.14159265);
+	} else {
+		scale = 1.0 + 0.15 * sin(3.14159265 * (progress - 0.38) / 0.24);
+
+		/* two soft wobbles just before leaving: they swell and fade, so they start and end
+		 * without a jump */
+		float s = saturate((progress - 0.42) / 0.20);
+		float env = sin(s * 3.14159265);
+		float shake = sin(s * 3.14159265 * 4.0) * env * env;
+		x += 0.010 * shake;
+		tilt = 0.075 * shake;
+	}
+
+	float canvas_aspect = texel.y / texel.x;
+	float2 size = max(float2(logo_aspect / canvas_aspect, 1.0) * strength * scale, float2(0.0001, 0.0001));
+
+	/* rotate in square units, otherwise a wide canvas would skew the logo */
+	float2 square = float2(canvas_aspect, 1.0);
+	float2 p = (uv - float2(x, y)) * square;
+	float cs = cos(tilt);
+	float sn = sin(tilt);
+	p = float2(cs * p.x + sn * p.y, cs * p.y - sn * p.x);
+	float2 logo_uv = p / (size * square) + 0.5;
+
+	float blur = smoothstep(0.02, 0.45, progress) * (1.0 - smoothstep(0.55, 0.98, progress));
+	float4 scene = blurred_scene(uv, smoothstep(0.28, 0.72, progress), softness * 0.06 * blur);
+	float4 logo = logo_tex.Sample(textureSampler, logo_uv);
+
+	float fade = smoothstep(0.0, 0.04, progress) * (1.0 - smoothstep(0.96, 1.0, progress));
+	float inside = step(0.0, logo_uv.x) * step(logo_uv.x, 1.0) * step(0.0, logo_uv.y) * step(logo_uv.y, 1.0);
+	float amount = logo_aspect > 0.0 ? logo.a * fade * inside : 0.0;
+
+	float shade = logo_aspect > 0.0 ? logo_shadow(logo_uv) * shadow * fade : 0.0;
+	float3 behind = scene.rgb * (1.0 - shade);
+
+	return float4(lerp(behind, logo.rgb, amount), max(scene.a, max(amount, shade)));
+}
+
 technique Glitch
 {
 	pass
@@ -317,5 +423,14 @@ technique Dissolve
 	{
 		vertex_shader = VSDefault(v_in);
 		pixel_shader  = PSDissolve(v_in);
+	}
+}
+
+technique LogoFly
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSLogoFly(v_in);
 	}
 }
