@@ -74,7 +74,7 @@ OBSBasicStatusBar::OBSBasicStatusBar(QWidget *parent)
 	statusWidget->ui->kbps->hide();
 
 	/* permanent widgets are laid out in order, so this stays left of statusWidget */
-	QLabel *authorLabel = new QLabel("Dyaka Faiz", this);
+	QLabel *authorLabel = new QLabel("mandara-ja.com", this);
 	authorLabel->setContentsMargins(8, 0, 8, 0);
 	addPermanentWidget(authorLabel);
 

@@ -270,7 +270,7 @@ Selain OBS asli, repo ini memuat:
 |---|---|---|
 | **Transisi baru**: Glitch, Blur, Wipe, Zoom, Spin, Pixelate, Ripple, Page Curl, Dissolve | `plugins/obs-transitions/` | Semua OS (shader) |
 | **Layout Templates** (menu Edit dan klik kanan di panel Sources/preview) | `frontend/dialogs/OBSLayoutTemplates.*` | Semua OS |
-| **Label "Dyaka Faiz"** di status bar kiri bawah | `frontend/widgets/OBSBasicStatusBar.cpp` | Semua OS |
+| **Label "mandara-ja.com"** di status bar kiri bawah | `frontend/widgets/OBSBasicStatusBar.cpp` | Semua OS |
 | **Source PowerPoint** dan jendela **Presenter** | `frontend/utility/PowerPoint*`, `frontend/dialogs/OBSPowerPointPresenter.*` | **Hanya Windows**, dan butuh Microsoft PowerPoint terpasang saat dijalankan |
 | `goto_slide` pada source slideshow | `plugins/image-source/obs-slideshow.c` | Semua OS |
 
