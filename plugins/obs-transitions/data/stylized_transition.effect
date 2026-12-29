@@ -9,6 +9,10 @@ uniform float softness;
 uniform texture2d logo_tex;
 uniform float logo_aspect;
 uniform float shadow;
+/* progress at which: the logo arrives, it has grown, the scene change starts, the logo leaves */
+uniform float4 logo_times;
+/* how many times the logo bobs while it waits in the middle */
+uniform float float_cycles;
 
 sampler_state textureSampler {
 	Filter    = Linear;
@@ -279,8 +283,8 @@ float logo_shadow(float2 logo_uv)
 	return sum / 48.0;
 }
 
-/* A logo flies in from beyond the right edge while the picture blurs, grows a little in the middle
- * while the scenes change, then shrinks away past the left edge as the picture sharpens again. */
+/* A logo flies in from beyond the right edge while the old scene blurs, holds a moment in the middle
+ * before the new scene fades in, then shrinks away past the left edge as the picture sharpens. */
 float4 PSLogoFly(VertData v_in) : TARGET
 {
 	float2 uv = v_in.uv;
@@ -289,10 +293,15 @@ float4 PSLogoFly(VertData v_in) : TARGET
 	float y = 0.5;
 	float tilt = 0.0;
 
+	float arrive = logo_times.x;
+	float grown = logo_times.y;
+	float change = logo_times.z;
+	float leave = logo_times.w;
+
 	/* the position eases gently so the logo is seen crossing from the very edge, while the size
 	 * stays small for longer, which reads as distance */
-	if (progress < 0.38) {
-		float t = progress / 0.38;
+	if (progress < arrive) {
+		float t = progress / arrive;
 		x = lerp(1.12, 0.5, smoothstep(0.0, 1.0, t));
 		scale = lerp(0.05, 1.0, t * t);
 
@@ -300,24 +309,27 @@ float4 PSLogoFly(VertData v_in) : TARGET
 		 * little like the end of a pendulum */
 		tilt = 0.38 * (1.0 - smoothstep(0.3, 1.0, t));
 		y = 0.5 - 0.09 * sin(t * 3.14159265);
-	} else if (progress > 0.62) {
-		float t = (progress - 0.62) / 0.38;
+	} else if (progress > leave) {
+		float t = (progress - leave) / (1.0 - leave);
 		x = lerp(0.5, -0.12, smoothstep(0.0, 1.0, t));
-		scale = lerp(0.05, 1.0, (1.0 - t) * (1.0 - t));
+		scale = lerp(0.05, 1.15, (1.0 - t) * (1.0 - t));
 
 		/* lean to the left on the way out, following the direction of travel, on the same arc */
 		tilt = -0.38 * smoothstep(0.0, 0.7, t);
 		y = 0.5 - 0.09 * sin(t * 3.14159265);
 	} else {
-		scale = 1.0 + 0.15 * sin(3.14159265 * (progress - 0.38) / 0.24);
+		/* grows a little on arrival */
+		float s = saturate((progress - arrive) / (grown - arrive));
+		scale = 1.0 + 0.15 * smoothstep(0.0, 1.0, s);
 
-		/* two soft wobbles just before leaving: they swell and fade, so they start and end
-		 * without a jump */
-		float s = saturate((progress - 0.42) / 0.20);
-		float env = sin(s * 3.14159265);
-		float shake = sin(s * 3.14159265 * 4.0) * env * env;
-		x += 0.010 * shake;
-		tilt = 0.075 * shake;
+		/* while it waits, the logo floats: a slow bob and sway that eases in on arrival and
+		 * settles again before it leaves */
+		float u = saturate((progress - arrive) / (leave - arrive));
+		float ease = smoothstep(0.0, 0.2, u) * (1.0 - smoothstep(0.8, 1.0, u));
+		float wave = u * float_cycles * 6.2831853;
+		y += 0.006 * sin(wave) * ease;
+		x += 0.001 * sin(wave * 0.5) * ease;
+		tilt = 0.010 * sin(wave + 1.2) * ease;
 	}
 
 	float canvas_aspect = texel.y / texel.x;
@@ -331,8 +343,8 @@ float4 PSLogoFly(VertData v_in) : TARGET
 	p = float2(cs * p.x + sn * p.y, cs * p.y - sn * p.x);
 	float2 logo_uv = p / (size * square) + 0.5;
 
-	float blur = smoothstep(0.02, 0.45, progress) * (1.0 - smoothstep(0.55, 0.98, progress));
-	float4 scene = blurred_scene(uv, smoothstep(0.28, 0.72, progress), softness * 0.06 * blur);
+	float blur = smoothstep(0.0, arrive, progress) * (1.0 - smoothstep(leave, 1.0, progress));
+	float4 scene = blurred_scene(uv, smoothstep(change, leave, progress), softness * 0.06 * blur);
 	float4 logo = logo_tex.Sample(textureSampler, logo_uv);
 
 	float fade = smoothstep(0.0, 0.04, progress) * (1.0 - smoothstep(0.96, 1.0, progress));

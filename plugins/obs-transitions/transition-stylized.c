@@ -18,8 +18,14 @@
 #define SOUND_OUT               1
 #define SOUND_COUNT             2
 
-/* the progress at which the logo starts to leave, as in the LogoFly shader */
-#define LOGO_EXIT_PROGRESS      0.62f
+#define S_HOLD                  "hold"
+#define S_MOVE                  "move"
+
+/* fixed parts of the logo transition, in milliseconds */
+#define LOGO_GROW_MS            300
+#define LOGO_CHANGE_MS          200
+/* one full bob of the floating logo */
+#define LOGO_BOB_MS             2400
 
 #define T_SOFTNESS              obs_module_text("Wipe.Softness")
 #define T_DIRECTION             obs_module_text("Direction")
@@ -71,6 +77,11 @@ struct stylized_info {
 	gs_eparam_t *logo_param;
 	gs_eparam_t *logo_aspect_param;
 	gs_eparam_t *shadow_param;
+	gs_eparam_t *times_param;
+	/* progress values handed to the shader, see logo_times there */
+	struct vec4 logo_times;
+	gs_eparam_t *float_param;
+	float float_cycles;
 
 	gs_image_file_ex_t logo;
 
@@ -78,6 +89,8 @@ struct stylized_info {
 	obs_source_t *sound[SOUND_COUNT];
 	bool sound_playing[SOUND_COUNT];
 	bool exit_sound_played;
+	/* the next scene's videos are started over when that scene comes into view */
+	bool media_restarted;
 
 	float strength;
 	float softness;
@@ -182,6 +195,7 @@ static void stylized_transition_start(void *data)
 	struct stylized_info *s = data;
 
 	s->exit_sound_played = false;
+	s->media_restarted = false;
 	stylized_play_sound(s, SOUND_IN);
 }
 
@@ -190,16 +204,97 @@ static void stylized_transition_stop(void *data)
 	stylized_stop_sound(data);
 }
 
+/* The logo transition sets its own length, so the hold lasts exactly as long as asked whatever the
+ * duration field says: fly in, float in the middle, change scenes, fly out. */
+static void stylized_update_timing(struct stylized_info *s, obs_data_t *settings)
+{
+	const int move = (int)obs_data_get_int(settings, S_MOVE);
+	const int hold = (int)(obs_data_get_double(settings, S_HOLD) * 1000.0);
+	const int arrive = move;
+	const int change = arrive + hold;
+	const int leave = change + LOGO_CHANGE_MS;
+	const int total = leave + move;
+	/* the growth must be over before the logo leaves, also with a very short hold */
+	const int grown = arrive + (hold + LOGO_CHANGE_MS < LOGO_GROW_MS ? hold + LOGO_CHANGE_MS : LOGO_GROW_MS);
+
+	vec4_set(&s->logo_times, (float)arrive / (float)total, (float)grown / (float)total,
+		 (float)change / (float)total, (float)leave / (float)total);
+	s->float_cycles = (float)(leave - arrive) / (float)LOGO_BOB_MS;
+	obs_transition_enable_fixed(s->source, true, (uint32_t)total);
+}
+
+struct source_search {
+	obs_source_t *wanted;
+	bool found;
+};
+
+static void find_source(obs_source_t *parent, obs_source_t *source, void *param)
+{
+	UNUSED_PARAMETER(parent);
+
+	struct source_search *search = param;
+	if (source == search->wanted)
+		search->found = true;
+}
+
+/* Starts a video over if it is one that begins from the start whenever its scene is shown, and it
+ * is not already playing in the outgoing scene. */
+static void restart_incoming_media(obs_source_t *parent, obs_source_t *source, void *param)
+{
+	UNUSED_PARAMETER(parent);
+
+	if (!(obs_source_get_output_flags(source) & OBS_SOURCE_CONTROLLABLE_MEDIA))
+		return;
+
+	obs_data_t *settings = obs_source_get_settings(source);
+	const char *id = obs_source_get_unversioned_id(source);
+	bool restarts = false;
+	if (strcmp(id, "ffmpeg_source") == 0)
+		restarts = obs_data_get_bool(settings, "restart_on_activate");
+	else if (strcmp(id, "vlc_source") == 0)
+		restarts = strcmp(obs_data_get_string(settings, "playback_behavior"), "stop_restart") == 0;
+	obs_data_release(settings);
+
+	if (!restarts)
+		return;
+
+	obs_source_t *outgoing = param;
+	struct source_search search = {source, false};
+	if (outgoing)
+		obs_source_enum_active_tree(outgoing, find_source, &search);
+	if (!search.found)
+		obs_source_media_restart(source);
+}
+
+static void stylized_restart_next_scene(struct stylized_info *s)
+{
+	obs_source_t *a = obs_transition_get_source(s->source, OBS_TRANSITION_SOURCE_A);
+	obs_source_t *b = obs_transition_get_source(s->source, OBS_TRANSITION_SOURCE_B);
+
+	if (b)
+		obs_source_enum_active_tree(b, restart_incoming_media, a);
+
+	obs_source_release(a);
+	obs_source_release(b);
+}
+
 static void stylized_video_tick(void *data, float seconds)
 {
 	UNUSED_PARAMETER(seconds);
 
 	struct stylized_info *s = data;
-	if (!s->sound_playing[SOUND_IN])
+	if (!s->type->logo || !obs_transition_is_active(s->source))
 		return;
 
 	const float t = obs_transition_get_time(s->source);
-	if (!s->exit_sound_played && t >= LOGO_EXIT_PROGRESS) {
+	if (!s->media_restarted && t >= s->logo_times.z && t < 1.0f) {
+		s->media_restarted = true;
+		stylized_restart_next_scene(s);
+	}
+
+	if (!s->sound_playing[SOUND_IN])
+		return;
+	if (!s->exit_sound_played && t >= s->logo_times.w) {
 		s->exit_sound_played = true;
 		stylized_play_sound(s, SOUND_OUT);
 	}
@@ -229,8 +324,10 @@ static void stylized_update(void *data, obs_data_t *settings)
 
 	if (s->type->logo)
 		stylized_load_logo(s, obs_data_get_string(settings, S_LOGO));
-	if (s->type->logo)
+	if (s->type->logo) {
+		stylized_update_timing(s, settings);
 		stylized_update_sound(s, settings);
+	}
 
 	s->strength = (float)obs_data_get_double(settings, S_STRENGTH);
 	s->softness = (float)obs_data_get_double(settings, S_SOFTNESS);
@@ -284,6 +381,8 @@ static void *stylized_create(obs_data_t *settings, obs_source_t *source)
 	s->logo_param = gs_effect_get_param_by_name(effect, "logo_tex");
 	s->logo_aspect_param = gs_effect_get_param_by_name(effect, "logo_aspect");
 	s->shadow_param = gs_effect_get_param_by_name(effect, "shadow");
+	s->times_param = gs_effect_get_param_by_name(effect, "logo_times");
+	s->float_param = gs_effect_get_param_by_name(effect, "float_cycles");
 
 	stylized_update(s, settings);
 	return s;
@@ -329,6 +428,8 @@ static obs_properties_t *stylized_properties(void *data, void *type_data)
 					"Images (*.png *.jpg *.jpeg *.bmp *.gif *.webp);;All Files (*.*)", NULL);
 		obs_properties_add_float_slider(props, S_SOFTNESS, obs_module_text("LogoFly.Blur"), 0.0, 1.0, 0.05);
 		obs_properties_add_float_slider(props, S_SHADOW, obs_module_text("LogoFly.Shadow"), 0.0, 1.0, 0.05);
+		obs_properties_add_float_slider(props, S_HOLD, obs_module_text("LogoFly.Hold"), 0.0, 5.0, 0.1);
+		obs_properties_add_int_slider(props, S_MOVE, obs_module_text("LogoFly.Move"), 300, 2000, 50);
 
 		obs_properties_add_bool(props, S_SOUND_ON, obs_module_text("LogoFly.SoundOn"));
 		obs_properties_add_path(props, S_SOUND_IN, obs_module_text("LogoFly.SoundIn"), OBS_PATH_FILE,
@@ -355,6 +456,8 @@ static void stylized_defaults(void *type_data, obs_data_t *settings)
 		if (type->logo) {
 			obs_data_set_default_double(settings, S_SOFTNESS, 0.6);
 			obs_data_set_default_double(settings, S_SHADOW, 0.6);
+			obs_data_set_default_double(settings, S_HOLD, 1.0);
+			obs_data_set_default_int(settings, S_MOVE, 600);
 			obs_data_set_default_bool(settings, S_SOUND_ON, true);
 			obs_data_set_default_int(settings, S_SOUND_VOLUME, 80);
 			obs_data_set_default_bool(settings, S_SOUND_MONITOR, true);
@@ -390,6 +493,8 @@ static void stylized_callback(void *data, gs_texture_t *a, gs_texture_t *b, floa
 		gs_effect_set_texture_srgb(s->logo_param, logo);
 	gs_effect_set_float(s->logo_aspect_param, logo_aspect);
 	gs_effect_set_float(s->shadow_param, s->shadow);
+	gs_effect_set_vec4(s->times_param, &s->logo_times);
+	gs_effect_set_float(s->float_param, s->float_cycles);
 
 	while (gs_effect_loop(s->effect, s->type->tech_name))
 		gs_draw_sprite(NULL, 0, cx, cy);
@@ -417,18 +522,25 @@ static float mix_b(void *data, float t)
 	return t;
 }
 
-/* An S-shaped crossfade: the new sound starts very quietly and the old one tails off softly. The two
- * gains add up to 1, so sound that is in both scenes does not dip. */
-static float mix_a_soft(void *data, float t)
+/* The logo transition's sound follows its picture: the old scene is heard alone until the new one
+ * comes into view, then they cross over until the end. The curve is S-shaped so the new sound starts
+ * quietly, and the two gains add up to 1, so sound that is in both scenes does not dip. */
+static float mix_b_logo(void *data, float t)
 {
-	UNUSED_PARAMETER(data);
-	return 1.0f - t * t * (3.0f - 2.0f * t);
+	const struct stylized_info *s = data;
+	const float start = s->logo_times.z;
+	float p = start < 1.0f ? (t - start) / (1.0f - start) : t;
+
+	if (p < 0.0f)
+		p = 0.0f;
+	else if (p > 1.0f)
+		p = 1.0f;
+	return p * p * (3.0f - 2.0f * p);
 }
 
-static float mix_b_soft(void *data, float t)
+static float mix_a_logo(void *data, float t)
 {
-	UNUSED_PARAMETER(data);
-	return t * t * (3.0f - 2.0f * t);
+	return 1.0f - mix_b_logo(data, t);
 }
 
 static void add_audio(struct obs_source_audio_mix *audio, obs_source_t *source, uint32_t mixers, size_t channels)
@@ -454,8 +566,8 @@ static bool stylized_audio_render(void *data, uint64_t *ts_out, struct obs_sourc
 {
 	struct stylized_info *s = data;
 	const bool success = obs_transition_audio_render(s->source, ts_out, audio, mixers, channels, sample_rate,
-							 s->type->logo ? mix_a_soft : mix_a,
-							 s->type->logo ? mix_b_soft : mix_b);
+							 s->type->logo ? mix_a_logo : mix_a,
+							 s->type->logo ? mix_b_logo : mix_b);
 
 	bool mixed = false;
 	for (size_t i = 0; i < SOUND_COUNT; i++) {
