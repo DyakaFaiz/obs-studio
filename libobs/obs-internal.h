@@ -998,6 +998,10 @@ struct obs_source {
 	/* audio monitoring */
 	struct audio_monitor *monitor;
 	enum obs_monitoring_type monitoring_type;
+	/* set while a transition fades this source, so monitoring follows the fade.
+	 * It lapses on its own, so a source can never be left silent. */
+	float monitor_fade_gain;
+	uint64_t monitor_fade_until;
 	bool monitoring_enabled;
 	obs_hotkey_pair_id monitor_on_off_key;
 	struct monitoring_mix_source *monitoring_mix_source;
@@ -1545,3 +1549,12 @@ extern void source_profiler_source_render_end(obs_source_t *source, uint64_t sta
 
 /* Remove source from profiler hashmaps */
 extern void source_profiler_remove_source(obs_source_t *source);
+
+/* the volume monitoring plays a source at */
+static inline float obs_source_monitor_volume(const struct obs_source *source)
+{
+	float volume = source->user_volume;
+	if (os_gettime_ns() < source->monitor_fade_until)
+		volume *= source->monitor_fade_gain;
+	return volume;
+}

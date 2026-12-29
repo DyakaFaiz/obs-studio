@@ -91,7 +91,7 @@ static uint32_t monitoring_mix_mixing_source(struct monitoring_mix_data *mix_dat
 		frames = mix_data->block_size;
 	}
 
-	const float volume = mix_source->source->user_volume;
+	const float volume = obs_source_monitor_volume(mix_source->source);
 
 	for (int32_t channel = mix_data->channels - 1; channel >= 0; channel--) {
 		if (!spsc_fifo_read(&mix_source->fifo[channel], source_buffer, frames)) {

@@ -324,6 +324,8 @@ bool obs_transition_is_active(obs_source_t *transition)
 	return transition_active(transition);
 }
 
+static void fade_monitoring(obs_source_t *a, obs_source_t *b, float gain_a, float gain_b);
+
 bool obs_transition_start(obs_source_t *transition, enum obs_transition_mode mode, uint32_t duration_ms,
 			  obs_source_t *dest)
 {
@@ -367,6 +369,10 @@ bool obs_transition_start(obs_source_t *transition, enum obs_transition_mode mod
 		transition->transition_start_time = os_gettime_ns();
 		transition->transition_duration = (uint64_t)duration_ms * 1000000ULL;
 	}
+
+	/* silence the incoming scene in monitoring before it is activated and starts playing */
+	if (!active && transition->info.audio_render)
+		fade_monitoring(transition->transition_sources[0], dest, 1.0f, 0.0f);
 
 	set_source(transition, OBS_TRANSITION_SOURCE_B, dest, activate_transition);
 	if (dest == NULL && same_as_dest && !same_as_source) {
@@ -930,6 +936,43 @@ static inline bool stop_audio(obs_source_t *transition)
 	return false;
 }
 
+#define MONITOR_FADE_HOLD_NS 200000000ULL
+
+struct monitor_fade {
+	float gain;
+	uint64_t until;
+};
+
+static void set_monitor_fade(obs_source_t *parent, obs_source_t *source, void *param)
+{
+	struct monitor_fade *fade = param;
+	UNUSED_PARAMETER(parent);
+
+	/* already marked in this pass: it is in both scenes, so it does not fade */
+	if (source->monitor_fade_until == fade->until)
+		source->monitor_fade_gain = 1.0f;
+	else
+		source->monitor_fade_gain = fade->gain;
+	source->monitor_fade_until = fade->until;
+}
+
+/* Monitoring plays each source directly, past the transition's audio mix, so hand every source of
+ * both scenes the gain the mix is giving it. */
+static void fade_monitoring(obs_source_t *a, obs_source_t *b, float gain_a, float gain_b)
+{
+	struct monitor_fade fade = {gain_b, os_gettime_ns() + MONITOR_FADE_HOLD_NS};
+
+	if (b) {
+		set_monitor_fade(NULL, b, &fade);
+		obs_source_enum_active_tree(b, set_monitor_fade, &fade);
+	}
+	if (a) {
+		fade.gain = gain_a;
+		set_monitor_fade(NULL, a, &fade);
+		obs_source_enum_active_tree(a, set_monitor_fade, &fade);
+	}
+}
+
 bool obs_transition_audio_render(obs_source_t *transition, uint64_t *ts_out, struct obs_source_audio_mix *audio,
 				 uint32_t mixers, size_t channels, size_t sample_rate,
 				 obs_transition_audio_mix_callback_t mix_a, obs_transition_audio_mix_callback_t mix_b)
@@ -954,6 +997,16 @@ bool obs_transition_audio_render(obs_source_t *transition, uint64_t *ts_out, str
 	if (sources[1] && obs_source_removed(sources[1]))
 		sources[1] = NULL;
 
+	/* monitoring plays what is heard now, so this uses the current time, not the mix timestamp */
+	obs_source_t *fade_a = NULL;
+	obs_source_t *fade_b = NULL;
+	float fade_t = 0.0f;
+	if (transition->transitioning_audio) {
+		fade_a = obs_source_get_ref(sources[0]);
+		fade_b = obs_source_get_ref(sources[1]);
+		fade_t = calc_time(transition, os_gettime_ns());
+	}
+
 	min_ts = calc_min_ts(sources);
 
 	if (min_ts) {
@@ -973,6 +1026,14 @@ bool obs_transition_audio_render(obs_source_t *transition, uint64_t *ts_out, str
 	}
 
 	unlock_transition(transition);
+
+	/* outside the lock: walking the scenes takes their own locks */
+	if (fade_a || fade_b) {
+		fade_monitoring(fade_a, fade_b, mix_a(transition->context.data, fade_t),
+				mix_b(transition->context.data, fade_t));
+		obs_source_release(fade_a);
+		obs_source_release(fade_b);
+	}
 
 	if (min_ts) {
 		if (state.transitioning_audio) {
