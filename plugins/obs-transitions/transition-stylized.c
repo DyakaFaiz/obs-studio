@@ -265,11 +265,26 @@ static float mix_b(void *data, float t)
 	return t;
 }
 
+/* An S-shaped crossfade: the new sound starts very quietly and the old one tails off softly. The two
+ * gains add up to 1, so sound that is in both scenes does not dip. */
+static float mix_a_soft(void *data, float t)
+{
+	UNUSED_PARAMETER(data);
+	return 1.0f - t * t * (3.0f - 2.0f * t);
+}
+
+static float mix_b_soft(void *data, float t)
+{
+	UNUSED_PARAMETER(data);
+	return t * t * (3.0f - 2.0f * t);
+}
+
 static bool stylized_audio_render(void *data, uint64_t *ts_out, struct obs_source_audio_mix *audio, uint32_t mixers,
 				  size_t channels, size_t sample_rate)
 {
 	struct stylized_info *s = data;
-	return obs_transition_audio_render(s->source, ts_out, audio, mixers, channels, sample_rate, mix_a, mix_b);
+	return obs_transition_audio_render(s->source, ts_out, audio, mixers, channels, sample_rate,
+					   s->type->logo ? mix_a_soft : mix_a, s->type->logo ? mix_b_soft : mix_b);
 }
 
 void register_stylized_transitions(void)
