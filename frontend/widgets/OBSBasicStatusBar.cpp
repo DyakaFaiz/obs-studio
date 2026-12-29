@@ -4,6 +4,7 @@
 #include <widgets/OBSBasic.hpp>
 
 #include <QLabel>
+#include <QStringList>
 
 #include "moc_OBSBasicStatusBar.cpp"
 
@@ -13,6 +14,40 @@ static constexpr float excellentThreshold = 0.0f;
 static constexpr float goodThreshold = 0.3333f;
 static constexpr float mediocreThreshold = 0.6667f;
 static constexpr float badThreshold = 1.0f;
+static constexpr int mediaTimeUpdateMs = 250;
+
+static QString FormatMediaTime(int64_t seconds, bool hours)
+{
+	if (hours)
+		return QString::asprintf("%d:%02d:%02d", int(seconds / 3600), int(seconds / 60 % 60), int(seconds % 60));
+	return QString::asprintf("%02d:%02d", int(seconds / 60), int(seconds % 60));
+}
+
+/* Collects "name  position / duration" for every video or audio file playing on program. */
+static bool CollectProgramMedia(void *param, obs_source_t *source)
+{
+	if (!(obs_source_get_output_flags(source) & OBS_SOURCE_CONTROLLABLE_MEDIA) || !obs_source_active(source))
+		return true;
+
+	const obs_media_state state = obs_source_media_get_state(source);
+	if (state != OBS_MEDIA_STATE_PLAYING && state != OBS_MEDIA_STATE_PAUSED)
+		return true;
+
+	/* slideshows and live streams have no duration */
+	const int64_t duration = obs_source_media_get_duration(source) / 1000;
+	if (duration <= 0)
+		return true;
+	const int64_t time = qBound<int64_t>(0, obs_source_media_get_time(source) / 1000, duration);
+
+	QString name = QString::fromUtf8(obs_source_get_name(source));
+	if (name.size() > 30)
+		name = name.left(29) + QChar(0x2026);
+
+	const bool hours = duration >= 3600;
+	static_cast<QStringList *>(param)->append(
+		QString("%1  %2 / %3").arg(name, FormatMediaTime(time, hours), FormatMediaTime(duration, hours)));
+	return true;
+}
 
 OBSBasicStatusBar::OBSBasicStatusBar(QWidget *parent)
 	: QStatusBar(parent),
@@ -42,6 +77,22 @@ OBSBasicStatusBar::OBSBasicStatusBar(QWidget *parent)
 	QLabel *authorLabel = new QLabel("Dyaka Faiz", this);
 	authorLabel->setContentsMargins(8, 0, 8, 0);
 	addPermanentWidget(authorLabel);
+
+	/* playback time for the operator only: it is part of the window, never of the video output */
+	QLabel *mediaTimeLabel = new QLabel(this);
+	mediaTimeLabel->setTextFormat(Qt::PlainText);
+	mediaTimeLabel->setContentsMargins(8, 0, 8, 0);
+	mediaTimeLabel->hide();
+	addPermanentWidget(mediaTimeLabel);
+
+	QTimer *mediaTimer = new QTimer(this);
+	connect(mediaTimer, &QTimer::timeout, this, [mediaTimeLabel]() {
+		QStringList playing;
+		obs_enum_sources(CollectProgramMedia, &playing);
+		mediaTimeLabel->setText(playing.join("    "));
+		mediaTimeLabel->setVisible(!playing.isEmpty());
+	});
+	mediaTimer->start(mediaTimeUpdateMs);
 
 	addPermanentWidget(statusWidget, 1);
 	setMinimumHeight(statusWidget->height());
